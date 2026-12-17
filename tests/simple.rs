@@ -62,3 +62,44 @@ fn very_big() {
 
     assert_eq!(0x12_BD_91_91, crc32c::crc32c(buf.as_bytes()));
 }
+
+// Checks crc32c_append (PMULL-folded on aarch64 from 128 bytes) against a
+// bitwise reference.
+#[test]
+fn crc32c_append_cross_check_dense() {
+    fn sw_reference(mut crc: u32, data: &[u8]) -> u32 {
+        // Simple bitwise CRC32C, independent of every optimized path.
+        crc = !crc;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0x82F6_3B78
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    let mut data = vec![0u8; 4224 + 16];
+    let mut s: u32 = 0x1234_5678;
+    for byte in data.iter_mut() {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *byte = (s >> 24) as u8;
+    }
+
+    for len in (0..=512usize).chain((513..=4224).step_by(59)) {
+        for &offset in &[0usize, 1, 7, 13] {
+            let slice = &data[offset..offset + len];
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let init = s;
+            assert_eq!(
+                crc32c_append(init, slice),
+                sw_reference(init, slice),
+                "mismatch for len={len} offset={offset}"
+            );
+        }
+    }
+}
